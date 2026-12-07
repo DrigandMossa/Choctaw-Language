@@ -6,10 +6,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
+import '../audio/dictionary.dart';
+import '../audio/native_audio.dart';
 import '../data/alphabet.dart';
 import '../data/vocab.dart';
 import '../models/exercise.dart';
 import '../speech/recognizer.dart';
+import '../speech/references.dart';
+import '../state/progress.dart';
 import '../theme.dart';
 import 'speaker.dart';
 
@@ -566,7 +570,21 @@ class _SpeakViewState extends ExerciseViewState<SpeakView> {
     try {
       // A word passes when it is among the best 8 of about 70 words; a letter when it is
       // among the best 4 of its group (9 vowels or 15 consonants). See tool/speech/README.md.
-      r = await ChoctawSpeech.check(path, widget.ex.text, _others, passRank: _single ? 4 : 8);
+      // With native recordings of the word and of at least 15 other course words, the
+      // word is compared with those words only, and with their recordings too.
+      var others = _others, pass = _single ? 4 : 8;
+      Map<String, RefEmissions>? refs;
+      final native = NativeAudio.instance.references;
+      final target = widget.ex.text;
+      if (!_single && ProgressScope.of(context).compareWithNative && native.containsKey(audioKey(target))) {
+        final withRef = [for (final o in others) if (o != target && native.containsKey(audioKey(o))) o];
+        if (withRef.length >= 15) {
+          pass = max(3, (pass * (withRef.length + 1) / (others.length + 1)).round());
+          others = withRef;
+          refs = {for (final t in [target, ...withRef]) t: native[audioKey(t)]!};
+        }
+      }
+      r = await ChoctawSpeech.check(path, target, others, passRank: pass, refs: refs);
     } catch (_) {
       r = null; // Recognizer unavailable: fall back to listening and comparing.
     }

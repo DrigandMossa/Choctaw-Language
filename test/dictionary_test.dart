@@ -1,8 +1,11 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:chahta_learn/audio/dictionary.dart';
 import 'package:chahta_learn/audio/native_audio.dart';
+import 'package:chahta_learn/speech/recognizer.dart';
+import 'package:chahta_learn/speech/references.dart';
 
 const _audioAfter = '''
 <div class="results"><article class="word">
@@ -52,18 +55,45 @@ void main() {
         'https://dictionary.choctawnation.com/word/?_sft_first_letter=h&sf_paged=2');
   });
 
-  test('downloads matching recordings and finds them again', () async {
+  test('a recording is closer to its own reference than to another word', () {
+    final model = ByteData.sublistView(File('assets/speech/phones.bin').readAsBytesSync());
+    final ref = RefEmissions.fromMp3(model, File('test/fixtures/halito.mp3').readAsBytesSync())!;
+    expect(ref.frames, greaterThan(20));
+    final again = RefEmissions.parse(RefEmissions.encode({'halito': ref}))['halito']!;
+    expect(again.data, ref.data);
+    final same = ChoctawSpeech.emissionsOf(model, File('assets/audio/halito.wav').readAsBytesSync());
+    final other = ChoctawSpeech.emissionsOf(model, File('assets/audio/yakoke.wav').readAsBytesSync());
+    expect(ref.distance(same), lessThan(ref.distance(other)));
+  });
+
+  test('robots.txt rules', () {
+    const txt = 'User-agent: Googlebot\nDisallow: /\n\nUser-agent: *\nDisallow: /wp-admin/\nAllow: /wp-admin/admin-ajax.php\n';
+    expect(robotsBlock(txt, '/word/?_sft_first_letter=a'), isFalse);
+    expect(robotsBlock(txt, '/wp-admin/x'), isTrue);
+    expect(robotsBlock(txt, '/wp-admin/admin-ajax.php'), isFalse);
+    expect(robotsBlock('User-agent: *\nDisallow: /*?', '/word/?_sft_first_letter=a'), isTrue);
+    expect(robotsBlock('User-agent: *\nDisallow:', '/word/'), isFalse);
+  });
+
+  test('downloads every recording, resumes, and finds them again', () async {
+    NativeAudio.loadModel = () async => ByteData.sublistView(File('assets/speech/phones.bin').readAsBytesSync());
     final tmp = await Directory.systemTemp.createTemp('native');
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final base = 'http://127.0.0.1:${server.port}';
     final requested = <String>[];
+    var robots = 'User-agent: *\nDisallow: /wp-admin/\n';
+    final mp3 = File('test/fixtures/halito.mp3').readAsBytesSync();
     server.listen((req) async {
       requested.add(req.uri.toString());
       final letter = req.uri.queryParameters['_sft_first_letter'];
-      if (req.uri.path.endsWith('.mp3')) {
-        req.response.add(List.filled(1000, 7));
+      if (req.uri.path == '/robots.txt') {
+        req.response.write(robots);
+      } else if (req.uri.path.endsWith('.mp3')) {
+        req.response.add(req.uri.path.contains('halito') ? mp3 : List.filled(1000, 7));
       } else if (letter == 'h' && !req.uri.queryParameters.containsKey('sf_paged')) {
-        req.response.write('<h2 class="termTitle">halito</h2><button class="audiobutton" value="$base/h.mp3"></button>');
+        req.response.write('<h2 class="termTitle">halito</h2><button class="audiobutton" value="$base/halito.mp3"></button>'
+            '<h2 class="termTitle">hina</h2><div class="partOfDefinition"><p>road</p></div>'
+            '<button class="audiobutton" value="$base/hina.mp3"></button>');
       } else {
         req.response.write('<p>nothing</p>');
       }
@@ -71,19 +101,39 @@ void main() {
     });
     final client = _Redirect(server.port);
     NativeAudio.baseDir = () async => tmp;
+    NativeAudio.pause = Duration.zero;
     final na = NativeAudio.instance;
     await na.download(['halito', 'yakoke', 'a'], client: client);
     expect(na.error, isNull);
-    expect(na.count, 1);
-    expect(File(na.fileFor('Halito')!).lengthSync(), 1000);
+    expect(na.count, 2);
+    expect(na.complete, isTrue);
+    expect(File(na.fileFor('Halito')!).lengthSync(), mp3.length);
+    expect(na.saved.map((w) => (w.title, w.english)), [('halito', ''), ('hina', 'road')]);
     expect(na.fileFor('yakoke'), isNull);
-    expect(requested.where((r) => r.contains('first_letter')).map((r) => Uri.parse(r).queryParameters['_sft_first_letter']),
-        ['h', 'y']);
+    expect(na.references.keys, ['halito'], reason: 'course words get a reference for the speaking checker');
+    final letters = requested.where((r) => r.contains('first_letter')).toList();
+    expect(letters.length, dictionaryLetters.length);
+
+    // Reloading finds everything; downloading again fetches no recordings.
+    await na.load();
+    expect(na.count, 2);
+    expect(na.references.keys, ['halito']);
+    requested.clear();
+    await na.download(['halito'], client: client);
+    expect(requested.where((r) => r.endsWith('.mp3')), isEmpty);
+    expect(requested.where((r) => r.contains('first_letter')), isEmpty);
+
+    // A robots.txt that forbids it stops the download.
     await na.deleteAll();
-    expect(na.fileFor('halito'), isNull);
+    robots = 'User-agent: *\nDisallow: /word/\n';
+    await na.download(['halito'], client: client);
+    expect(na.error, contains('robots.txt'));
+    expect(na.count, 0);
+
+    await na.deleteAll();
     await server.close(force: true);
     client.close(force: true);
-  });
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }
 
 /// Sends every request to the local test server instead of the internet.

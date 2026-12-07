@@ -27,6 +27,9 @@ class Progress extends ChangeNotifier {
   bool speakingExercises = false;
   bool autoplaySounds = true;
 
+  /// Speaking checks also compare the learner with downloaded native recordings.
+  bool compareWithNative = true;
+
   final Set<String> completed = {};
   final Map<String, int> xpByDay = {};
 
@@ -60,6 +63,7 @@ class Progress extends ChangeNotifier {
     listeningExercises = j['listening'] as bool? ?? true;
     speakingExercises = j['speaking'] as bool? ?? false;
     autoplaySounds = j['autoplay'] as bool? ?? true;
+    compareWithNative = j['compare_native'] as bool? ?? true;
     completed.addAll((j['completed'] as List? ?? []).cast<String>());
     xpByDay.addAll((j['xpByDay'] as Map? ?? {}).cast<String, int>());
   }
@@ -74,6 +78,7 @@ class Progress extends ChangeNotifier {
     'listening': listeningExercises,
     'speaking': speakingExercises,
     'autoplay': autoplaySounds,
+    'compare_native': compareWithNative,
     'completed': completed.toList(),
     'xpByDay': xpByDay,
   };
@@ -125,7 +130,8 @@ class Progress extends ChangeNotifier {
     return _save();
   }
 
-  Future<void> setLessonSettings({bool? listening, bool? speaking, bool? autoplay}) {
+  Future<void> setLessonSettings({bool? listening, bool? speaking, bool? autoplay, bool? compareNative}) {
+    compareWithNative = compareNative ?? compareWithNative;
     listeningExercises = listening ?? listeningExercises;
     speakingExercises = speaking ?? speakingExercises;
     autoplaySounds = autoplay ?? autoplaySounds;

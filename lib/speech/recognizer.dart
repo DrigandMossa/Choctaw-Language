@@ -8,6 +8,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import '../data/alphabet.dart';
 import 'features.dart';
 import 'phone_net.dart';
+import 'references.dart';
 
 /// How a recording compares with the expected Choctaw text.
 class SpeechCheck {
@@ -68,13 +69,28 @@ class ChoctawSpeech {
   }
 
   /// Checks the WAV file at [path] against [target]; [others] are plausible mix-ups.
-  static Future<SpeechCheck> check(String path, String target, List<String> others, {int passRank = 3}) async {
+  /// [refs] are reference recordings by text (native speakers). When the target and
+  /// every candidate have one, the recording is also compared with them (see [rankOf]).
+  static Future<SpeechCheck> check(
+    String path,
+    String target,
+    List<String> others, {
+    int passRank = 3,
+    Map<String, RefEmissions>? refs,
+  }) async {
     final model = _model ??= await rootBundle.load('assets/speech/phones.bin');
     final bytes = await File(path).readAsBytes();
-    return Isolate.run(() => checkBytes(model, bytes, target, others, passRank: passRank));
+    return Isolate.run(() => checkBytes(model, bytes, target, others, passRank: passRank, refs: refs));
   }
 
-  static SpeechCheck checkBytes(ByteData model, Uint8List wav, String target, List<String> others, {int passRank = 3}) {
+  static SpeechCheck checkBytes(
+    ByteData model,
+    Uint8List wav,
+    String target,
+    List<String> others, {
+    int passRank = 3,
+    Map<String, RefEmissions>? refs,
+  }) {
     final (samples, rate) = readWav(wav);
     var peak = 0.0;
     for (final s in samples) {
@@ -86,7 +102,7 @@ class ChoctawSpeech {
     }
     final net = PhoneNet.load(model);
     final em = net.emissions(SpeechFeatures.compute(SpeechFeatures.resample(samples, rate)));
-    final rank = rankOf(em, net.tokens, cands);
+    final rank = rankOf(em, net.tokens, cands, refs: refs);
     return SpeechCheck(
       heard: greedy(em, net.tokens).join('-'),
       rank: rank,
@@ -103,11 +119,29 @@ class ChoctawSpeech {
   }
 
   /// Where the first of [cands] ranks (1 = best) as the explanation of [em].
-  static int rankOf(List<Float64List> em, List<String> tokens, List<String> cands) {
-    final scores = [
+  ///
+  /// The score is how well each candidate's sounds explain the recording (CTC). With
+  /// [refs] for every candidate, it adds how close the recording is to each one's
+  /// reference recording (dynamic time warping), both put on one scale (z-scores).
+  static int rankOf(List<Float64List> em, List<String> tokens, List<String> cands, {Map<String, RefEmissions>? refs}) {
+    var scores = [
       for (final c in cands) ctcLogProb(em, [for (final t in textTokens(c)) 1 + tokens.indexOf(t)]) / em.length,
     ];
+    if (refs != null && cands.every(refs.containsKey)) {
+      final a = _z(scores), b = _z([for (final c in cands) refs[c]!.distance(em)]);
+      scores = [for (var i = 0; i < cands.length; i++) a[i] - b[i]];
+    }
     return 1 + scores.skip(1).where((s) => s > scores[0]).length;
+  }
+
+  static List<double> _z(List<double> v) {
+    final mean = v.reduce((a, b) => a + b) / v.length;
+    var sd = 0.0;
+    for (final x in v) {
+      sd += (x - mean) * (x - mean);
+    }
+    sd = math.sqrt(sd / v.length) + 1e-9;
+    return [for (final x in v) (x - mean) / sd];
   }
 
   /// Best-guess sound sequence (CTC greedy decoding).

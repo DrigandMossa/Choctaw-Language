@@ -37,11 +37,26 @@ clip as if the learner had been asked for every other text.
 | Letters, old rule (all 24 letters, top 8) | 63% | 33% |
 | Letters, current rule (own group, top 4) | 71% | 15% |
 
-Also tried (December 2026): adding a second score for how close the recording is to each
-candidate's bundled computer-voice clip (dynamic time warping over the recogniser's sound
-probabilities). It did not help: words 64% / 11%, letters 63% / 15%. Comparing against
-recordings of fluent speakers may do better, but the dictionary recordings are MP3 and the
-app has no MP3 decoder yet.
+### Comparing with recordings
+
+After the learner downloads the Choctaw Nation dictionary's recordings, each course word
+that has one gets a reference: the recogniser's output for that recording, computed once
+on the device (`lib/speech/references.dart`, MP3 decoded by `glint_audio_pure`). When the
+target word and at least 15 other course words have one, the word is checked against those
+words only, and the score adds how close the learner's recording is to each one's
+reference (dynamic time warping over the sound-class probabilities; the two scores are
+put on one scale and added). The pass rank shrinks in step with the candidate list.
+It can be turned off in Lesson settings.
+
+Stand-in test, with the bundled computer voice turned into MP3 references
+(`REFS=<folder of .mp3>`) and the Portuguese voice as the learner:
+
+| Words (66 clips, top 8) | Right one passes | Wrong one passes |
+| --- | --- | --- |
+| Without references | 68% | 11% |
+| With references | 71% | 11% |
+
+It has not been measured with real speakers on either side.
 
 ## Limits
 

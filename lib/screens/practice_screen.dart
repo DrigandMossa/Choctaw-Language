@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../audio/native_audio.dart';
 import '../data/alphabet.dart';
 import '../data/course.dart';
 import '../data/grammar_patterns.dart';
@@ -10,6 +11,7 @@ import '../models/exercise.dart';
 import '../state/progress.dart';
 import '../theme.dart';
 import 'alphabet_screen.dart';
+import 'dictionary_screen.dart';
 import 'lesson_screen.dart';
 
 class PracticeScreen extends StatelessWidget {
@@ -145,6 +147,15 @@ class PracticeScreen extends StatelessWidget {
               style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
             ),
           ),
+        card(
+          'Dictionary',
+          NativeAudio.instance.count == 0
+              ? 'Download recordings of Choctaw speakers, then look up and hear any word offline.'
+              : 'Look up and hear ${NativeAudio.instance.count} words, spoken by Choctaw speakers.',
+          Icons.menu_book,
+          const Color(0xFF8C3B5E),
+          () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const DictionaryScreen())),
+        ),
       ],
     );
   }

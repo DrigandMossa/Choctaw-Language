@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:isolate';
+import 'dart:typed_data' show BytesBuilder, ByteData, Uint8List;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
 
 import '../data/alphabet.dart';
+import '../speech/references.dart';
 import 'dictionary.dart';
 
 /// What the downloader is doing, for the progress bar.
@@ -16,11 +19,19 @@ class DownloadProgress {
   final double? fraction;
 }
 
+/// A dictionary entry whose recording is saved on this device.
+class SavedWord {
+  const SavedWord(this.title, this.english, this.path);
+  final String title, english, path;
+}
+
 /// Recordings by Choctaw speakers from the Choctaw Nation dictionary, downloaded on
 /// request and kept on this device so that the app can play them offline.
 ///
 /// Nothing here is bundled with the app: the learner downloads the recordings once,
-/// while online, with the button in the Progress tab.
+/// while online, with the button in the Progress tab. The download asks the server
+/// for one thing at a time with a pause in between, follows the site's robots.txt,
+/// and picks up where it stopped if it is interrupted.
 class NativeAudio extends ChangeNotifier {
   NativeAudio._();
   static final instance = NativeAudio._();
@@ -28,8 +39,19 @@ class NativeAudio extends ChangeNotifier {
   /// Overridable for tests.
   static Future<Directory> Function() baseDir = getApplicationSupportDirectory;
 
+  /// Loads the recogniser (overridable for tests).
+  static Future<ByteData> Function() loadModel = () => rootBundle.load('assets/speech/phones.bin');
+
+  /// Pause between requests (the site's Crawl-delay wins if it asks for longer).
+  static Duration pause = const Duration(milliseconds: 400);
+
   Directory? _dir;
-  Map<String, Map<String, String>> _clips = {};
+  List<Map<String, String>> _entries = [];
+  Set<String> _lettersDone = {};
+  bool _complete = false;
+  List<SavedWord> _saved = [];
+  Map<String, SavedWord> _byKey = {};
+  Map<String, RefEmissions> _refs = {};
   String? downloadedOn;
 
   bool _busy = false;
@@ -38,40 +60,64 @@ class NativeAudio extends ChangeNotifier {
   String? error;
 
   bool get busy => _busy;
-  int get count => _clips.length;
+
+  /// Number of recordings saved on this device.
+  int get count => _saved.length;
+
+  /// Every saved recording, in dictionary order.
+  List<SavedWord> get saved => _saved;
+
+  /// Whether every recording in the dictionary has been saved.
+  bool get complete => _complete && _saved.length >= _entries.length;
 
   /// The saved recording for [text], if there is one.
-  String? fileFor(String text) {
-    final c = _clips[audioKey(text)];
-    final d = _dir;
-    if (c == null || d == null) return null;
-    return '${d.path}${Platform.pathSeparator}${c['file']}';
-  }
+  String? fileFor(String text) => _byKey[audioKey(text)]?.path;
 
-  /// The dictionary headword and meaning a recording was saved from.
-  Map<String, String>? entryFor(String text) => _clips[audioKey(text)];
+  SavedWord? entryFor(String text) => _byKey[audioKey(text)];
 
-  Future<Directory> _folder() async =>
-      _dir ??= Directory('${(await baseDir()).path}${Platform.pathSeparator}native_audio');
+  /// The speaking checker's view of the saved recordings of course words, by match key.
+  Map<String, RefEmissions> get references => _refs;
 
-  File _index(Directory d) => File('${d.path}${Platform.pathSeparator}index.json');
+  String _p(Directory d, String name) => '${d.path}${Platform.pathSeparator}$name';
+
+  Future<Directory> _folder() async => _dir ??= Directory(_p(await baseDir(), 'native_audio'));
 
   /// Reads the list of saved recordings. Call once at start-up.
   Future<void> load() async {
     try {
       final d = await _folder();
-      final f = _index(d);
-      if (!f.existsSync()) return;
-      final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-      downloadedOn = j['downloaded'] as String?;
-      _clips = {
-        for (final e in (j['clips'] as Map<String, dynamic>).entries)
-          if (File('${d.path}${Platform.pathSeparator}${(e.value as Map)['file']}').existsSync())
-            e.key: (e.value as Map).cast<String, String>(),
-      };
-      notifyListeners();
+      final f = File(_p(d, 'catalog.json'));
+      if (f.existsSync()) {
+        final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+        downloadedOn = j['downloaded'] as String?;
+        _complete = j['complete'] == true;
+        _lettersDone = {...(j['letters_done'] as List? ?? const []).cast<String>()};
+        _entries = [for (final e in j['entries'] as List) (e as Map).cast<String, String>()];
+      } else {
+        _entries = [];
+        _lettersDone = {};
+        _complete = false;
+      }
+      _index(d);
+      final r = File(_p(d, 'refs.bin'));
+      _refs = r.existsSync() ? RefEmissions.parse(await r.readAsBytes()) : {};
     } catch (e) {
       debugPrint('NativeAudio: could not read saved recordings: $e');
+    }
+    notifyListeners();
+  }
+
+  void _index(Directory d) {
+    _saved = [
+      for (final e in _entries)
+        if (File(_p(d, 'audio${Platform.pathSeparator}${e['file']}')).existsSync())
+          SavedWord(e['title']!, e['english'] ?? '', _p(d, 'audio${Platform.pathSeparator}${e['file']}')),
+    ];
+    _byKey = {};
+    for (final w in _saved) {
+      for (final k in titleKeys(w.title)) {
+        _byKey.putIfAbsent(k, () => w);
+      }
     }
   }
 
@@ -80,7 +126,7 @@ class NativeAudio extends ChangeNotifier {
     final d = await _folder();
     if (!d.existsSync()) return 0;
     var n = 0;
-    for (final f in d.listSync().whereType<File>()) {
+    for (final f in d.listSync(recursive: true).whereType<File>()) {
       n += f.lengthSync();
     }
     return n;
@@ -92,8 +138,12 @@ class NativeAudio extends ChangeNotifier {
   Future<void> deleteAll() async {
     final d = await _folder();
     if (d.existsSync()) await d.delete(recursive: true);
-    _clips = {};
+    _entries = [];
+    _lettersDone = {};
+    _complete = false;
+    _refs = {};
     downloadedOn = null;
+    _index(d);
     notifyListeners();
   }
 
@@ -102,10 +152,22 @@ class NativeAudio extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Finds the course's words in the dictionary and saves their recordings.
-  /// [texts] are the Choctaw texts the app can say. Single letters are skipped: the
-  /// dictionary has words, not letter sounds.
-  Future<void> download(Iterable<String> texts, {HttpClient? client}) async {
+  Future<void> _save(Directory d) async {
+    downloadedOn = DateTime.now().toIso8601String().substring(0, 10);
+    await File(_p(d, 'catalog.json')).writeAsString(
+      jsonEncode({
+        'downloaded': downloadedOn,
+        'complete': _complete,
+        'letters_done': _lettersDone.toList(),
+        'entries': _entries,
+      }),
+      flush: true,
+    );
+  }
+
+  /// Saves every recording in the dictionary. [courseTexts] are the Choctaw texts the
+  /// app teaches: their recordings are also prepared for the speaking checker.
+  Future<void> download(Iterable<String> courseTexts, {HttpClient? client}) async {
     if (_busy) return;
     _busy = true;
     _cancel = false;
@@ -113,64 +175,97 @@ class NativeAudio extends ChangeNotifier {
     final http = client ?? HttpClient();
     http.connectionTimeout = const Duration(seconds: 20);
     try {
-      final wanted = <String, String>{}; // key → text
-      for (final t in texts) {
-        if (splitLetters(t).length <= 1) continue;
-        wanted.putIfAbsent(audioKey(t), () => t);
+      final d = await _folder();
+      await Directory(_p(d, 'audio')).create(recursive: true);
+      var delay = pause;
+
+      // 0. Follow the site's robots.txt.
+      _set(const DownloadProgress('Checking the dictionary site…'));
+      final robots = await _robots(http);
+      if (robots != null) {
+        if (robots.blocks('/word/?_sft_first_letter=a&sf_paged=2') || robots.blocks('/wp-content/uploads/a.mp3')) {
+          throw const _Refused();
+        }
+        if (robots.crawlDelay != null && robots.crawlDelay! > delay) delay = robots.crawlDelay!;
       }
-      // 1. Read the word list for every letter a course word starts with.
-      final letters = [for (final l in dictionaryLetters) if (wanted.keys.any((k) => listingLetter(k) == l)) l];
-      final found = <String, DictEntry>{};
-      for (var li = 0; li < letters.length; li++) {
-        final letter = letters[li];
+
+      // 1. The word list, letter by letter (kept, so an interrupted download resumes).
+      final seen = {for (final e in _entries) e['url']};
+      for (var li = 0; li < dictionaryLetters.length; li++) {
+        final letter = dictionaryLetters[li];
+        if (_lettersDone.contains(letter)) continue;
         for (var page = 1; page <= 80; page++) {
           if (_cancel) throw const _Cancelled();
           _set(DownloadProgress(
-            'Reading the dictionary: words starting with "$letter", page $page',
-            0.6 * li / letters.length,
+            'Reading the word list: "$letter", page $page (${_entries.length} words so far)',
+            0.1 * li / dictionaryLetters.length,
           ));
-          final html = await _get(http, listingUri(letter, page));
-          final cards = parseListing(html);
+          final cards = parseListing(await _get(http, listingUri(letter, page)));
           for (final c in cards) {
-            for (final k in titleKeys(c.title)) {
-              if (wanted.containsKey(k)) found.putIfAbsent(k, () => c);
+            if (seen.add(c.audioUrl)) {
+              _entries.add({...c.toJson(), 'file': '${_fnv(c.audioUrl)}.mp3'});
             }
           }
+          await Future<void>.delayed(delay);
           if (cards.length < pageSize) break;
         }
+        _lettersDone.add(letter);
+        await _save(d);
       }
-      // 2. Save the recordings.
-      final d = await _folder();
-      await d.create(recursive: true);
-      final clips = Map.of(_clips);
-      var i = 0;
-      for (final MapEntry(key: k, value: e) in found.entries) {
+
+      // 2. The recordings, one at a time. Files already saved are skipped.
+      final missing = [
+        for (final e in _entries)
+          if (!File(_p(d, 'audio${Platform.pathSeparator}${e['file']}')).existsSync()) e,
+      ];
+      var failed = 0;
+      for (var i = 0; i < missing.length; i++) {
         if (_cancel) throw const _Cancelled();
-        i++;
-        _set(DownloadProgress('Saving recordings: $i of ${found.length}', 0.6 + 0.4 * i / found.length));
-        final name = 'w${_fnv(k)}.mp3';
-        final f = File('${d.path}${Platform.pathSeparator}$name');
-        if (!(clips[k]?['url'] == e.audioUrl && f.existsSync())) {
-          final bytes = await _getBytes(http, Uri.parse(e.audioUrl));
-          if (bytes.length < 200) continue;
-          await f.writeAsBytes(bytes, flush: true);
+        final e = missing[i];
+        final left = Duration(milliseconds: (missing.length - i) * (delay.inMilliseconds + 300));
+        _set(DownloadProgress(
+          'Saving recordings: ${i + 1} of ${missing.length} (about ${_mins(left)} left)',
+          0.1 + 0.8 * i / missing.length,
+        ));
+        try {
+          final bytes = await _getBytes(http, Uri.parse(e['url']!));
+          if (bytes.length > 200) {
+            final f = File(_p(d, 'audio${Platform.pathSeparator}${e['file']}.part'));
+            await f.writeAsBytes(bytes, flush: true);
+            await f.rename(f.path.substring(0, f.path.length - 5));
+          }
+        } on HttpException catch (x) {
+          if (x.message.contains('403')) rethrow;
+          failed++; // A missing file: skip it.
         }
-        clips[k] = {'file': name, 'text': wanted[k]!, ...e.toJson()};
-        // Save as we go, so that a cancelled download keeps what it got.
-        if (i % 10 == 0) await _save(d, clips);
+        if (i % 25 == 24) {
+          _index(d);
+          await _save(d);
+          notifyListeners();
+        }
+        await Future<void>.delayed(delay);
       }
-      await _save(d, clips);
-      _clips = clips;
+      _complete = true;
+      _index(d);
+      await _save(d);
+
+      // 3. Prepare the course words' recordings for the speaking checker.
+      await _prepareReferences(d, courseTexts);
+
       progress = DownloadProgress(
-        found.isEmpty ? 'No course words were found in the dictionary.' : 'Saved ${found.length} recordings.',
+        'Saved ${_saved.length} recordings.${failed > 0 ? ' $failed could not be downloaded.' : ''}',
         1,
       );
     } on _Cancelled {
-      await load();
-      progress = const DownloadProgress('Stopped. Recordings saved so far are kept.');
+      await _afterStop();
+      progress = const DownloadProgress('Paused. Tap the button again to carry on where it stopped.');
+    } on _Refused {
+      await _afterStop();
+      error = "The dictionary site's robots.txt asks programs not to download from it, so the app stopped.";
+      progress = null;
     } catch (e) {
-      await load();
-      error = _explain(e);
+      await _afterStop();
+      error = '${_explain(e)} Tap the button again to carry on where it stopped.';
       progress = null;
     } finally {
       _busy = false;
@@ -179,10 +274,42 @@ class NativeAudio extends ChangeNotifier {
     }
   }
 
-  Future<void> _save(Directory d, Map<String, Map<String, String>> clips) async {
-    downloadedOn = DateTime.now().toIso8601String().substring(0, 10);
-    await _index(d).writeAsString(jsonEncode({'downloaded': downloadedOn, 'clips': clips}), flush: true);
+  Future<void> _afterStop() async {
+    final d = await _folder();
+    if (d.existsSync()) await _save(d);
+    await load();
   }
+
+  Future<void> _prepareReferences(Directory d, Iterable<String> courseTexts) async {
+    final todo = <String, String>{}; // key → path
+    for (final t in courseTexts) {
+      if (splitLetters(t).length <= 1) continue;
+      final k = audioKey(t);
+      final w = _byKey[k];
+      if (w != null && !_refs.containsKey(k)) todo[k] = w.path;
+    }
+    if (todo.isEmpty) return;
+    final model = await loadModel();
+    final keys = todo.keys.toList();
+    for (var i = 0; i < keys.length; i += 8) {
+      if (_cancel) throw const _Cancelled();
+      _set(DownloadProgress(
+        'Preparing the speaking checker: ${i + 1} of ${keys.length}',
+        0.9 + 0.1 * i / keys.length,
+      ));
+      final batch = {for (final k in keys.skip(i).take(8)) k: await File(todo[k]!).readAsBytes()};
+      final done = await Isolate.run(() => _refsFor(model, batch));
+      _refs.addAll(done);
+      await File(_p(d, 'refs.bin')).writeAsBytes(RefEmissions.encode(_refs), flush: true);
+    }
+  }
+
+  static Map<String, RefEmissions> _refsFor(ByteData model, Map<String, Uint8List> mp3s) => {
+    for (final MapEntry(key: k, value: b) in mp3s.entries)
+      k: ?RefEmissions.fromMp3(model, b),
+  };
+
+  static String _mins(Duration d) => d.inMinutes < 1 ? 'under a minute' : '${d.inMinutes} min';
 
   static const _headers = {
     'User-Agent':
@@ -190,6 +317,14 @@ class NativeAudio extends ChangeNotifier {
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'en-US,en;q=0.9',
   };
+
+  Future<_Robots?> _robots(HttpClient http) async {
+    try {
+      return _Robots.parse(await _get(http, Uri.https(dictionaryHost, '/robots.txt')));
+    } on HttpException {
+      return null; // No robots.txt: nothing is asked of us.
+    }
+  }
 
   Future<List<int>> _getBytes(HttpClient http, Uri uri) async {
     for (var attempt = 1;; attempt++) {
@@ -213,7 +348,7 @@ class NativeAudio extends ChangeNotifier {
       } on TimeoutException {
         if (attempt >= 3) rethrow;
       }
-      await Future<void>.delayed(Duration(seconds: attempt * 2));
+      await Future<void>.delayed(Duration(seconds: attempt * 5));
     }
   }
 
@@ -221,16 +356,65 @@ class NativeAudio extends ChangeNotifier {
 
   static String _explain(Object e) {
     if (e is SocketException || e is TimeoutException) {
-      return 'Could not reach the Choctaw Nation dictionary. Check the internet connection and try again.';
+      return 'Could not reach the Choctaw Nation dictionary. Check the internet connection.';
     }
     if (e is HttpException && e.message.contains('403')) {
-      return 'The dictionary website refused the download (HTTP 403). Try again later.';
+      return 'The dictionary website refused the download (HTTP 403).';
     }
-    return 'The download stopped: $e';
+    return 'The download stopped: $e.';
   }
 }
 
-/// A short stable name for a word's file.
+/// The rules in robots.txt that apply to every program ("User-agent: *").
+@visibleForTesting
+bool robotsBlock(String robotsTxt, String path) => _Robots.parse(robotsTxt).blocks(path);
+
+class _Robots {
+  _Robots(this.disallow, this.allow, this.crawlDelay);
+  final List<String> disallow, allow;
+  final Duration? crawlDelay;
+
+  static _Robots parse(String txt) {
+    final disallow = <String>[], allow = <String>[];
+    Duration? delay;
+    var mine = false, inAgents = false;
+    for (var line in const LineSplitter().convert(txt)) {
+      line = line.split('#').first.trim();
+      final i = line.indexOf(':');
+      if (i < 0) continue;
+      final field = line.substring(0, i).trim().toLowerCase(), value = line.substring(i + 1).trim();
+      if (field == 'user-agent') {
+        if (!inAgents) mine = false;
+        inAgents = true;
+        if (value == '*') mine = true;
+        continue;
+      }
+      inAgents = false;
+      if (!mine) continue;
+      if (field == 'disallow' && value.isNotEmpty) disallow.add(value);
+      if (field == 'allow' && value.isNotEmpty) allow.add(value);
+      if (field == 'crawl-delay') {
+        final s = double.tryParse(value);
+        if (s != null) delay = Duration(milliseconds: (s.clamp(0, 10) * 1000).round());
+      }
+    }
+    return _Robots(disallow, allow, delay);
+  }
+
+  bool blocks(String path) {
+    bool matches(String rule) {
+      final end = rule.endsWith(r'$');
+      final body = (end ? rule.substring(0, rule.length - 1) : rule).split('*').map(RegExp.escape).join('.*');
+      return RegExp('^$body${end ? r'$' : ''}').hasMatch(path);
+    }
+
+    int longest(List<String> rules) => rules.where(matches).fold(-1, (a, r) => r.length > a ? r.length : a);
+    final d = longest(disallow);
+    return d >= 0 && d >= longest(allow);
+  }
+}
+
+/// A short stable name for a file.
 String _fnv(String s) {
   var h = 0x811c9dc5;
   for (final b in utf8.encode(s)) {
@@ -241,4 +425,8 @@ String _fnv(String s) {
 
 class _Cancelled implements Exception {
   const _Cancelled();
+}
+
+class _Refused implements Exception {
+  const _Refused();
 }

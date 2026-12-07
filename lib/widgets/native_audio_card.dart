@@ -58,12 +58,15 @@ class _NativeAudioCardState extends State<NativeAudioCard> {
             const SizedBox(height: 8),
             Text(
               na.count == 0
-                  ? 'The app speaks with a computer voice. Download recordings of Choctaw speakers from the '
-                        'Choctaw Nation dictionary once, while you are online, and the app will play them '
-                        'offline from then on. Words without a recording keep the computer voice.'
-                  : '${na.count} words play recordings of Choctaw speakers from the Choctaw Nation dictionary, '
-                        'saved on this device$size${na.downloadedOn == null ? '' : ' on ${na.downloadedOn}'}. '
-                        'Other words and letter sounds use the computer voice.',
+                  ? 'The app speaks with a computer voice. Download all of the Choctaw Nation dictionary\'s '
+                        'recordings of Choctaw speakers once, while you are online (about 3,300 words, '
+                        'roughly 110 MB, around 30 to 40 minutes), and they play offline from then on: in '
+                        'lessons wherever a word has one, and in the Dictionary under Practice. You can '
+                        'stop at any time and carry on later.'
+                  : '${na.count} recordings of Choctaw speakers from the Choctaw Nation dictionary are '
+                        'saved on this device$size. Lessons use them wherever a word has one; letter '
+                        'sounds and other words keep the computer voice.'
+                        '${na.complete ? '' : ' The download is not finished yet.'}',
               style: muted,
             ),
             if (na.busy) ...[
@@ -90,7 +93,13 @@ class _NativeAudioCardState extends State<NativeAudioCard> {
                   FilledButton.icon(
                     onPressed: () => na.download(audioClips.keys),
                     icon: const Icon(Icons.download),
-                    label: Text(na.count == 0 ? 'Download native audio' : 'Check for more recordings'),
+                    label: Text(
+                      na.count == 0
+                          ? 'Download native audio'
+                          : na.complete
+                          ? 'Check for new recordings'
+                          : 'Carry on downloading',
+                    ),
                   ),
                   if (na.count > 0)
                     OutlinedButton.icon(

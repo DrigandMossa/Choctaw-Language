@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../audio/native_audio.dart';
 import '../state/progress.dart';
 
 /// Switches for which kinds of exercises appear in lessons.
@@ -34,6 +35,16 @@ class LessonSettingsCard extends StatelessWidget {
               value: p.speakingExercises,
               onChanged: (v) => p.setLessonSettings(speaking: v),
             ),
+            if (p.speakingExercises && NativeAudio.instance.references.isNotEmpty)
+              SwitchListTile(
+                secondary: const Icon(Icons.record_voice_over_outlined),
+                title: const Text('Compare with native recordings (experimental)'),
+                subtitle: const Text(
+                  'Also check how close you sound to the Choctaw speaker. Turn off if correct words keep failing.',
+                ),
+                value: p.compareWithNative,
+                onChanged: (v) => p.setLessonSettings(compareNative: v),
+              ),
             SwitchListTile(
               secondary: const Icon(Icons.volume_up_outlined),
               title: const Text('Play sounds automatically'),
