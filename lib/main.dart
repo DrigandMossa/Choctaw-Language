@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'audio/native_audio.dart';
 import 'screens/alphabet_screen.dart';
 import 'screens/learn_screen.dart';
 import 'screens/practice_screen.dart';
@@ -12,6 +13,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final progress = await Progress.load();
   Sound.autoplayEnabled = () => progress.autoplaySounds;
+  await NativeAudio.instance.load();
   runApp(ChahtaApp(progress: progress));
 }
 

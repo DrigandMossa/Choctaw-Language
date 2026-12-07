@@ -23,6 +23,31 @@ class WindowsSound {
   static final _waveOutGetNumDevs = DynamicLibrary.open('winmm.dll')
       .lookupFunction<Uint32 Function(), int Function()>('waveOutGetNumDevs');
 
+  static final _mci = DynamicLibrary.open('winmm.dll').lookupFunction<
+    Uint32 Function(Pointer<Utf16>, Pointer<Utf16>, Uint32, IntPtr),
+    int Function(Pointer<Utf16>, Pointer<Utf16>, int, int)
+  >('mciSendStringW');
+
+  static int _mciSend(String command) {
+    final c = command.toNativeUtf16();
+    try {
+      return _mci(c, nullptr, 0, 0);
+    } finally {
+      calloc.free(c);
+    }
+  }
+
+  static bool _mciOpen = false;
+
+  /// Plays an MP3 file with the Windows media control interface (also in winmm.dll).
+  /// Returns false if Windows could not open or play it.
+  static bool playMp3(String path) {
+    stop();
+    if (_mciSend('open "$path" type mpegvideo alias chahta_mp3') != 0) return false;
+    _mciOpen = true;
+    return _mciSend('play chahta_mp3') == 0;
+  }
+
   static Pointer<Uint8>? _buffer;
   static int _fileCounter = 0;
 
@@ -31,6 +56,10 @@ class WindowsSound {
 
   static void stop() {
     _playSound(nullptr, 0, 0);
+    if (_mciOpen) {
+      _mciSend('close chahta_mp3');
+      _mciOpen = false;
+    }
     final b = _buffer;
     _buffer = null;
     if (b != null) calloc.free(b);

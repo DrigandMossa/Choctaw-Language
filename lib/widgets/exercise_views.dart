@@ -553,7 +553,7 @@ class _SpeakViewState extends ExerciseViewState<SpeakView> {
 
   /// Other Choctaw texts the recording is compared against.
   List<String> get _others {
-    if (_single) return [for (final l in alphabet) l.glyph];
+    if (_single) return ChoctawSpeech.letterRivals(widget.ex.text);
     return {for (final w in allWords) w.choctaw, for (final l in alphabet) ?l.example}.toList();
   }
 
@@ -564,9 +564,9 @@ class _SpeakViewState extends ExerciseViewState<SpeakView> {
     });
     SpeechCheck? r;
     try {
-      // A recording passes when the expected text is among the best 8 of about 70 words
-      // (or 24 letters). See tool/speech/README.md for how this was chosen.
-      r = await ChoctawSpeech.check(path, widget.ex.text, _others, passRank: 8);
+      // A word passes when it is among the best 8 of about 70 words; a letter when it is
+      // among the best 4 of its group (9 vowels or 15 consonants). See tool/speech/README.md.
+      r = await ChoctawSpeech.check(path, widget.ex.text, _others, passRank: _single ? 4 : 8);
     } catch (_) {
       r = null; // Recognizer unavailable: fall back to listening and comparing.
     }

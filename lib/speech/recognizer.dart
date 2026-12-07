@@ -37,6 +37,14 @@ class SpeechCheck {
 class ChoctawSpeech {
   static ByteData? _model;
 
+  /// The letters a single letter is compared with: the other vowels for a vowel, the
+  /// other consonants for a consonant. Telling "a" from "b" is easy; the checker should
+  /// be judged on the near misses.
+  static List<String> letterRivals(String letter) {
+    final vowel = vowelLetters.contains(letter);
+    return [for (final l in alphabet) if (vowelLetters.contains(l.glyph) == vowel) l.glyph];
+  }
+
   /// Sound classes for one Choctaw letter. Keep in step with tool/speech/export_model.py.
   static List<String> letterTokens(String letter) => switch (letter) {
     'ʋ' => ['v'],
@@ -78,10 +86,7 @@ class ChoctawSpeech {
     }
     final net = PhoneNet.load(model);
     final em = net.emissions(SpeechFeatures.compute(SpeechFeatures.resample(samples, rate)));
-    final scores = [
-      for (final c in cands) ctcLogProb(em, [for (final t in textTokens(c)) 1 + net.tokens.indexOf(t)]),
-    ];
-    final rank = 1 + scores.skip(1).where((s) => s > scores[0]).length;
+    final rank = rankOf(em, net.tokens, cands);
     return SpeechCheck(
       heard: greedy(em, net.tokens).join('-'),
       rank: rank,
@@ -89,6 +94,20 @@ class ChoctawSpeech {
       tooQuiet: false,
       passed: rank <= passRank,
     );
+  }
+
+  /// The recogniser's output for a WAV recording (for tools and tests).
+  static List<Float64List> emissionsOf(ByteData model, Uint8List wav) {
+    final (samples, rate) = readWav(wav);
+    return PhoneNet.load(model).emissions(SpeechFeatures.compute(SpeechFeatures.resample(samples, rate)));
+  }
+
+  /// Where the first of [cands] ranks (1 = best) as the explanation of [em].
+  static int rankOf(List<Float64List> em, List<String> tokens, List<String> cands) {
+    final scores = [
+      for (final c in cands) ctcLogProb(em, [for (final t in textTokens(c)) 1 + tokens.indexOf(t)]) / em.length,
+    ];
+    return 1 + scores.skip(1).where((s) => s > scores[0]).length;
   }
 
   /// Best-guess sound sequence (CTC greedy decoding).

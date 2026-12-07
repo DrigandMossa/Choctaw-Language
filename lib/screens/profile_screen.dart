@@ -6,6 +6,7 @@ import '../state/progress.dart';
 import '../theme.dart';
 import '../widgets/speaker.dart';
 import '../widgets/lesson_settings.dart';
+import '../widgets/native_audio_card.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
@@ -110,6 +111,7 @@ class ProfileScreen extends StatelessWidget {
           ),
         ),
         const LessonSettingsCard(),
+        const NativeAudioCard(),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -214,7 +216,11 @@ const _about =
     'nasal underline. Spellings vary between communities, so learn alongside fluent speakers '
     'whenever you can. The Choctaw Nation offers free classes and an online dictionary with '
     'real speakers at choctawnation.com.\n\n'
-    'The sounds are a computer voice (Piper "lessac") reading Choctaw sounds. It is not a '
+    'Recordings of Choctaw speakers come from the Choctaw Nation dictionary '
+    '(dictionary.choctawnation.com), courtesy of the Choctaw Nation of Oklahoma. They are '
+    'not part of the app: you download them to your own device with "Download native audio" '
+    'above, for personal study.\n\n'
+    'Other sounds are a computer voice (Piper "lessac") reading Choctaw sounds. It is not a '
     'fluent speaker: listen to it as a rough guide only.\n\n'
     'Speaking exercises are checked on your device by a multilingual phone recognizer '
     '(Allosaurus, GPL-3.0) limited to Choctaw sounds. Treat its verdict as a guide.\n\n'
