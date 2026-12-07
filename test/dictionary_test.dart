@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:chahta_learn/audio/dictionary.dart';
 import 'package:chahta_learn/audio/native_audio.dart';
 import 'package:chahta_learn/speech/recognizer.dart';
+import 'package:chahta_learn/widgets/hear_online.dart';
 import 'package:chahta_learn/speech/references.dart';
 
 const _audioAfter = '''
@@ -65,6 +66,11 @@ void main() {
     final same = ChoctawSpeech.emissionsOf(model, File('assets/audio/halito.wav').readAsBytesSync());
     final other = ChoctawSpeech.emissionsOf(model, File('assets/audio/yakoke.wav').readAsBytesSync());
     expect(ref.distance(same), lessThan(ref.distance(other)));
+  });
+
+  test('online dictionary link', () {
+    expect(dictionarySearchUri('chim achukma').toString(),
+        'https://dictionary.choctawnation.com/word/?_sf_s=chim+achukma');
   });
 
   test('robots.txt rules', () {

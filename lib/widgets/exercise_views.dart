@@ -15,6 +15,7 @@ import '../speech/recognizer.dart';
 import '../speech/references.dart';
 import '../state/progress.dart';
 import '../theme.dart';
+import 'hear_online.dart';
 import 'speaker.dart';
 
 /// Common interface the lesson screen uses to check any exercise.
@@ -684,7 +685,8 @@ class _SpeakViewState extends ExerciseViewState<SpeakView> {
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.titleMedium?.copyWith(color: scheme.onSurfaceVariant),
         ),
-        const SizedBox(height: 28),
+        HearOnlineButton(ex.text),
+        const SizedBox(height: 20),
         Center(
           child: SizedBox(
             width: 96,

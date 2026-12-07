@@ -150,7 +150,7 @@ class PracticeScreen extends StatelessWidget {
         card(
           'Dictionary',
           NativeAudio.instance.count == 0
-              ? 'Download recordings of Choctaw speakers, then look up and hear any word offline.'
+              ? 'Look up the course words, and hear Choctaw speakers in the Choctaw Nation dictionary (online).'
               : 'Look up and hear ${NativeAudio.instance.count} words, spoken by Choctaw speakers.',
           Icons.menu_book,
           const Color(0xFF8C3B5E),
