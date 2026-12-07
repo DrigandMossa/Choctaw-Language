@@ -1,0 +1,4 @@
+phones.bin is derived from the Allosaurus "uni2005" pretrained model
+(https://github.com/xinjli/allosaurus), Copyright Xinjian Li et al., licensed under the
+GNU General Public License v3.0. It was converted and trimmed to Choctaw phones by
+tool/speech/export_model.py.
