@@ -9,6 +9,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
 
 import '../data/alphabet.dart';
+import '../speech/recognizer.dart';
 import '../speech/references.dart';
 import 'dictionary.dart';
 
@@ -265,13 +266,72 @@ class NativeAudio extends ChangeNotifier {
       progress = null;
     } catch (e) {
       await _afterStop();
-      error = '${_explain(e)} Tap the button again to carry on where it stopped.';
+      error = e is HttpException && e.message.contains('403')
+          ? _explain(e)
+          : '${_explain(e)} Tap the button again to carry on where it stopped.';
       progress = null;
     } finally {
       _busy = false;
       if (client == null) http.close(force: true);
       notifyListeners();
     }
+  }
+
+  /// Where to put audio files for [importFolder]: a "Chahta audio" folder in the
+  /// learner's Documents on Windows, the app's own folder on Android.
+  static Future<Directory> Function() importDir = () async {
+    if (Platform.isWindows) {
+      final home = Platform.environment['USERPROFILE'] ?? '';
+      return Directory('$home\\Documents\\Chahta audio');
+    }
+    final ext = Platform.isAndroid ? await getExternalStorageDirectory() : null;
+    return Directory('${(ext ?? await getApplicationDocumentsDirectory()).path}${Platform.pathSeparator}Chahta audio');
+  };
+
+  /// Adds the MP3 and WAV files in [importDir]. Each file is named after the Choctaw
+  /// word or phrase it says ("halito.mp3", "chim achukma.wav"); "v" may stand for ʋ.
+  /// Returns how many were added or updated.
+  Future<int> importFolder(Iterable<String> courseTexts) async {
+    if (_busy) return 0;
+    _busy = true;
+    error = null;
+    var n = 0;
+    try {
+      final src = await importDir();
+      if (!src.existsSync()) await src.create(recursive: true);
+      final d = await _folder();
+      await Directory(_p(d, 'audio')).create(recursive: true);
+      final files = src.listSync().whereType<File>().where((f) => RegExp(r'\.(mp3|wav)$', caseSensitive: false).hasMatch(f.path));
+      for (final f in files) {
+        final name = f.uri.pathSegments.last;
+        final dot = name.lastIndexOf('.');
+        final title = Uri.decodeComponent(name.substring(0, dot)).replaceAll('_', ' ').trim();
+        if (title.isEmpty) continue;
+        final file = 'own-${_fnv(audioKey(title))}${name.substring(dot).toLowerCase()}';
+        _set(DownloadProgress('Importing $name'));
+        await f.copy(_p(d, 'audio${Platform.pathSeparator}$file'));
+        _entries.removeWhere((e) => e['file'] == file);
+        _entries.insert(0, {'title': title, 'english': '', 'url': 'file:$name', 'file': file});
+        for (final k in titleKeys(title)) {
+          _refs.remove(k);
+        }
+        n++;
+      }
+      _index(d);
+      await _save(d);
+      await _prepareReferences(d, courseTexts);
+      progress = DownloadProgress(
+        n == 0 ? 'No MP3 or WAV files found in ${src.path}.' : 'Imported $n recordings from ${src.path}.',
+        1,
+      );
+    } catch (e) {
+      error = 'The import stopped: $e';
+      progress = null;
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+    return n;
   }
 
   Future<void> _afterStop() async {
@@ -304,19 +364,27 @@ class NativeAudio extends ChangeNotifier {
     }
   }
 
-  static Map<String, RefEmissions> _refsFor(ByteData model, Map<String, Uint8List> mp3s) => {
-    for (final MapEntry(key: k, value: b) in mp3s.entries)
-      k: ?RefEmissions.fromMp3(model, b),
+  static Map<String, RefEmissions> _refsFor(ByteData model, Map<String, Uint8List> files) => {
+    for (final MapEntry(key: k, value: b) in files.entries) k: ?_ref(model, b),
   };
+
+  static RefEmissions? _ref(ByteData model, Uint8List b) {
+    try {
+      if (b.length > 4 && String.fromCharCodes(b.sublist(0, 4)) == 'RIFF') {
+        final em = ChoctawSpeech.emissionsOf(model, b);
+        return em.isEmpty ? null : RefEmissions.fromLogProbs(em);
+      }
+      return RefEmissions.fromMp3(model, b);
+    } catch (_) {
+      return null;
+    }
+  }
 
   static String _mins(Duration d) => d.inMinutes < 1 ? 'under a minute' : '${d.inMinutes} min';
 
-  static const _headers = {
-    'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    'Accept-Language': 'en-US,en;q=0.9',
-  };
+  /// The app says what it is. If the site turns it away, it stops: it does not pose as
+  /// a web browser or try to get around the site's protection.
+  static const _headers = {'User-Agent': 'ChahtaSteps/1.0 (Choctaw learning app; personal use)'};
 
   Future<_Robots?> _robots(HttpClient http) async {
     try {
@@ -359,7 +427,8 @@ class NativeAudio extends ChangeNotifier {
       return 'Could not reach the Choctaw Nation dictionary. Check the internet connection.';
     }
     if (e is HttpException && e.message.contains('403')) {
-      return 'The dictionary website refused the download (HTTP 403).';
+      return 'The dictionary website does not allow downloads from apps (HTTP 403), so the app '
+          'stopped. You can still add recordings you have saved yourself with "Import recordings".';
     }
     return 'The download stopped: $e.';
   }

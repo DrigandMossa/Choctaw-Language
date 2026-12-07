@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../audio/native_audio.dart';
@@ -16,6 +18,34 @@ class NativeAudioCard extends StatefulWidget {
 class _NativeAudioCardState extends State<NativeAudioCard> {
   final na = NativeAudio.instance;
   int? bytes;
+
+  Future<void> _import(BuildContext context) async {
+    final dir = await NativeAudio.importDir();
+    if (!dir.existsSync()) await dir.create(recursive: true);
+    if (!context.mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Import recordings'),
+        content: SelectableText(
+          'Put MP3 or WAV files in this folder, each named after the Choctaw word or phrase it '
+          'says, such as "halito.mp3" or "chim achukma.mp3" (you can type v for ʋ):\n\n${dir.path}\n\n'
+          'Then tap Import. The files are copied into the app, so they play offline. A file with '
+          'the same name as a course word replaces its computer voice.',
+        ),
+        actions: [
+          if (Platform.isWindows)
+            TextButton(
+              onPressed: () => Process.run('explorer', [dir.path]),
+              child: const Text('Open folder'),
+            ),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Import')),
+        ],
+      ),
+    );
+    if (go == true) await na.importFolder(audioClips.keys);
+  }
 
   @override
   void initState() {
@@ -58,12 +88,12 @@ class _NativeAudioCardState extends State<NativeAudioCard> {
             const SizedBox(height: 8),
             Text(
               na.count == 0
-                  ? 'The app speaks with a computer voice. Download all of the Choctaw Nation dictionary\'s '
-                        'recordings of Choctaw speakers once, while you are online (about 3,300 words, '
-                        'roughly 110 MB, around 30 to 40 minutes), and they play offline from then on: in '
-                        'lessons wherever a word has one, and in the Dictionary under Practice. You can '
-                        'stop at any time and carry on later.'
-                  : '${na.count} recordings of Choctaw speakers from the Choctaw Nation dictionary are '
+                  ? 'The app speaks with a computer voice. Add recordings of Choctaw speakers and they '
+                        'play offline from then on: in lessons wherever a word has one, and in the '
+                        'Dictionary under Practice.\n\n'
+                        'Download tries to save the Choctaw Nation dictionary\'s recordings (the site may '
+                        'refuse apps). Import adds audio files you have saved yourself.'
+                  : '${na.count} recordings of Choctaw speakers are '
                         'saved on this device$size. Lessons use them wherever a word has one; letter '
                         'sounds and other words keep the computer voice.'
                         '${na.complete ? '' : ' The download is not finished yet.'}',
@@ -100,6 +130,11 @@ class _NativeAudioCardState extends State<NativeAudioCard> {
                           ? 'Check for new recordings'
                           : 'Carry on downloading',
                     ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _import(context),
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('Import recordings'),
                   ),
                   if (na.count > 0)
                     OutlinedButton.icon(

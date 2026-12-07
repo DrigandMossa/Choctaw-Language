@@ -27,6 +27,7 @@ const _audioBefore = '''
 <h2 class="termTitle">halito</h2><div class="partOfDefinition"><p>hello</p></div></article>''';
 
 void main() {
+  _more();
   test('reads cards with the audio after the title', () {
     final e = parseListing(_audioAfter);
     expect(e.map((x) => x.title), ['hʋbina', 'aba̱, a̱ba']);
@@ -134,6 +135,47 @@ void main() {
     await server.close(force: true);
     client.close(force: true);
   }, timeout: const Timeout(Duration(minutes: 3)));
+}
+
+void _more() {
+  test('imports recordings saved by the learner', () async {
+    final tmp = await Directory.systemTemp.createTemp('native');
+    final src = Directory('${tmp.path}/in')..createSync();
+    File('test/fixtures/halito.mp3').copySync('${src.path}/Halito.mp3');
+    File('assets/audio/achukma.wav').copySync('${src.path}/chim_achukma.wav');
+    File('${src.path}/notes.txt').writeAsStringSync('x');
+    NativeAudio.baseDir = () async => tmp;
+    NativeAudio.importDir = () async => src;
+    NativeAudio.loadModel = () async => ByteData.sublistView(File('assets/speech/phones.bin').readAsBytesSync());
+    final na = NativeAudio.instance;
+    await na.load();
+    expect(await na.importFolder(['halito', 'chim achukma', 'yakoke']), 2);
+    expect(na.error, isNull);
+    expect(na.fileFor('halito'), endsWith('.mp3'));
+    expect(na.fileFor('chim achukma'), endsWith('.wav'));
+    expect(na.references.keys.toSet(), {'halito', 'chim achukma'});
+    await na.deleteAll();
+  });
+
+  test('stops, without retrying, when the site refuses apps', () async {
+    final tmp = await Directory.systemTemp.createTemp('native');
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final agents = <String?>[];
+    server.listen((req) async {
+      agents.add(req.headers.value('user-agent'));
+      req.response.statusCode = req.uri.path == '/robots.txt' ? 404 : 403;
+      await req.response.close();
+    });
+    final client = _Redirect(server.port);
+    NativeAudio.baseDir = () async => tmp;
+    final na = NativeAudio.instance;
+    await na.download(['halito'], client: client);
+    expect(na.error, contains('does not allow downloads from apps'));
+    expect(agents.length, 2, reason: 'robots.txt, then one refused page, then stop');
+    expect(agents.every((a) => a!.startsWith('ChahtaSteps/')), isTrue);
+    await server.close(force: true);
+    client.close(force: true);
+  });
 }
 
 /// Sends every request to the local test server instead of the internet.
